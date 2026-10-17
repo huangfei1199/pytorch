@@ -3323,9 +3323,11 @@ class TritonCompileResult(CompileResult[CompiledKernel]):
         in the toplevel namespace of the module. So these serialization/deser functions
         are used to convert the namedtuples to a dict and back.
 
-        As for packed_metadata, depending on the triton backend, KernelMetadata can be
-        a namedtuple, or a regular tuple! So the serialization function branches on whether
-        the metadata to be serialized is a namedtuple or regular, serializable one.
+        The metadata (and packed_metadata, depending on the triton backend) can be a
+        namedtuple, a regular tuple, or a plain dict (backends may return a dict from
+        pack_metadata). Only namedtuples need a conversion, so the serialized form is
+        tagged with its kind: _deserialize_metadata rebuilds a namedtuple from the
+        "namedtuple" tag and passes everything else through unchanged.
         """
 
         def is_namedtuple(obj) -> bool:
@@ -3336,18 +3338,26 @@ class TritonCompileResult(CompileResult[CompiledKernel]):
             )
 
         if is_namedtuple(metadata):
-            return metadata._asdict()
-        else:
-            return metadata
+            return ("namedtuple", metadata._asdict())
+        return ("as-is", metadata)
 
     @staticmethod
-    def _deserialize_metadata(metadata):
-        if isinstance(metadata, dict):
-            return TritonCompileResult._kernel_metadata_cls(tuple(metadata.keys()))(
-                **metadata
-            )
-        else:
+    def _deserialize_metadata(state):
+        kernel_metadata_cls = TritonCompileResult._kernel_metadata_cls
+        if (
+            isinstance(state, tuple)
+            and len(state) == 2
+            and state[0] in ("namedtuple", "as-is")
+        ):
+            kind, metadata = state
+            if kind == "namedtuple":
+                return kernel_metadata_cls(tuple(metadata.keys()))(**metadata)
             return metadata
+        # Untagged entries are from the previous serialization format, which
+        # converted every dict (whatever it originally was) to the namedtuple.
+        if isinstance(state, dict):
+            return kernel_metadata_cls(tuple(state.keys()))(**state)
+        return state
 
     def __getstate__(self) -> dict[str, Any]:
         kernel = self.kernel

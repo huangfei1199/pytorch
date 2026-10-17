@@ -3,10 +3,12 @@
 import functools
 import math
 import os
+import pickle
 import sys
 import tempfile
 import types
 import unittest
+from collections import namedtuple
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch, PropertyMock
 
@@ -2071,6 +2073,62 @@ class TestMakeLaunchersMemory(TestCase):
 
         self.assertEqual(len(fake_self.launchers), 1)
 
+
+class TestTritonCompileResultMetadataSerialization(TestCase):
+    """
+    TritonCompileResult metadata pickle round trips.  Backends may return a
+    plain dict packed_metadata; the round trip must preserve that type instead
+    of rebuilding it as the KernelMetadata namedtuple (which crashes launchers
+    expecting a dict).
+    """
+
+    def _roundtrip(self, metadata, packed_metadata):
+        from torch._inductor.runtime.triton_heuristics import TritonCompileResult
+
+        result = object.__new__(TritonCompileResult)
+        result.kernel = types.SimpleNamespace(
+            metadata=metadata,
+            packed_metadata=packed_metadata,
+            module=None,
+            function=None,
+            run=None,
+        )
+        return pickle.loads(pickle.dumps(result))
+
+    def test_namedtuple_metadata_roundtrip(self):
+        KernelMetadata = namedtuple("KernelMetadata", ["num_warps", "shared"])
+        metadata = KernelMetadata(num_warps=8, shared=128)
+        packed = (8, 1, 128)
+        loaded = self._roundtrip(metadata, packed)
+        self.assertEqual(loaded.kernel.metadata._fields, metadata._fields)
+        self.assertEqual(tuple(loaded.kernel.metadata), (8, 128))
+        self.assertIsInstance(loaded.kernel.packed_metadata, tuple)
+        self.assertEqual(loaded.kernel.packed_metadata, packed)
+
+    def test_dict_packed_metadata_roundtrip(self):
+        KernelMetadata = namedtuple("KernelMetadata", ["num_warps", "shared"])
+        metadata = KernelMetadata(num_warps=5, shared=64)
+        packed = {"num_warps": 5, "num_ctas": 2, "shared": 64}
+        loaded = self._roundtrip(metadata, packed)
+        self.assertIsInstance(loaded.kernel.packed_metadata, dict)
+        self.assertEqual(loaded.kernel.packed_metadata, packed)
+
+    def test_none_packed_metadata_roundtrip(self):
+        KernelMetadata = namedtuple("KernelMetadata", ["num_warps", "shared"])
+        metadata = KernelMetadata(num_warps=4, shared=32)
+        loaded = self._roundtrip(metadata, None)
+        self.assertIsNone(loaded.kernel.packed_metadata)
+
+    def test_legacy_untagged_dict_becomes_namedtuple(self):
+        from torch._inductor.runtime.triton_heuristics import TritonCompileResult
+
+        # Entries serialized by the previous format carry no tag; a plain dict
+        # there always represented a serialized namedtuple.
+        loaded = TritonCompileResult._deserialize_metadata(
+            {"num_warps": 8, "shared": 128}
+        )
+        self.assertEqual(loaded._fields, ("num_warps", "shared"))
+        self.assertEqual(tuple(loaded), (8, 128))
 
 if __name__ == "__main__":
     if IS_LINUX:
