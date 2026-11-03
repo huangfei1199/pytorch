@@ -3,6 +3,7 @@
 import math
 import os
 import unittest
+from types import SimpleNamespace
 
 import torch
 import torch._inductor.config as inductor_config
@@ -802,6 +803,34 @@ class TestScalarAccumulators(TestCase):
         y = torch.randn(N, M, K, device=GPU_TYPE).permute(1, 0, 2)
         _, code = self.check_codegen(f, x, y)
         self.assertIn("YBLOCK", code)
+
+
+class TestPrepareSoftmaxExtraCheck(TestCase):
+    def _make_match(self, device_type):
+        x = SimpleNamespace(
+            meta={"val": SimpleNamespace(device=torch.device(device_type))}
+        )
+        return SimpleNamespace(kwargs={"x": x})
+
+    def test_cpu_returns_false(self):
+        from torch._inductor.fx_passes.post_grad import prepare_softmax_extra_check
+
+        with inductor_config.patch(online_softmax=True):
+            self.assertFalse(prepare_softmax_extra_check(self._make_match("cpu")))
+
+    def test_triton_backend_device_opts_in(self):
+        from torch._inductor.fx_passes.post_grad import prepare_softmax_extra_check
+
+        with inductor_config.patch(online_softmax=True, cuda_backend="triton"):
+            self.assertTrue(prepare_softmax_extra_check(self._make_match("cuda")))
+
+    def test_unknown_device_returns_false(self):
+        from torch._inductor.fx_passes.post_grad import prepare_softmax_extra_check
+
+        with inductor_config.patch(online_softmax=True):
+            self.assertFalse(
+                prepare_softmax_extra_check(self._make_match("privateuseone"))
+            )
 
 
 instantiate_parametrized_tests(TestOnlineSoftmax)

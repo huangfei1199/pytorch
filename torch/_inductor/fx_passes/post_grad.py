@@ -609,8 +609,8 @@ def prepare_softmax_extra_check(match):
     device_type = match.kwargs["x"].meta["val"].device.type
     return (
         config.online_softmax
-        and device_type in ["cuda", "xpu"]
-        and getattr(config, f"{device_type}_backend") == "triton"
+        and device_type != "cpu"
+        and getattr(config, f"{device_type}_backend", None) == "triton"
     )
 
 
